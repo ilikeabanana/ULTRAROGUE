@@ -261,7 +261,7 @@ public class RoomGenerator : MonoBehaviour
         yield return new WaitForSeconds(0.5f);
         NewMovement nm = MonoSingleton<NewMovement>.Instance;
         GunControl gc = MonoSingleton<GunControl>.Instance;
-        GameStateManager.Instance.PopState("pit-falling");
+        GameStateManager.Instance.PopState(FakeRogueExit.CurrentPitState);
         if (!nm.activated)
         {
             nm.activated = true;

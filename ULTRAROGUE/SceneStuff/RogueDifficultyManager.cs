@@ -6,6 +6,7 @@ using Ultrarogue;
 using Ultrarogue.Characters;
 using Ultrarogue.Items;
 using Ultrarogue.SceneStuff;
+using Ultrarogue.Thorn_Modules;
 using UnityEngine;
 using UnityEngine.AddressableAssets;
 using UnityEngine.EventSystems;
@@ -42,6 +43,12 @@ public class RogueDifficultyManager : MonoBehaviour
     public static System.Random KeyEaterRNG;
     bool keepOpen;
     float doubleTap;
+
+    Dictionary<string, int> pickupOrder = new Dictionary<string, int>();
+    int pickupCounter;
+    int lastMax = -1, lastPerRow = -1;
+    SortingMode lastSort;
+    bool lastDesc;
 
     Dictionary<string, BaseItem> itemRefs; // so the UI can be rebuilt
     void Awake()
@@ -117,14 +124,13 @@ public class RogueDifficultyManager : MonoBehaviour
     public void SetItemParent(GridLayoutGroup parent)
     {
         itemParent = parent;
-
-        // Old icons died with the old content object
         itemUIObjects.Clear();
-
         if (itemParent == null) return;
 
         foreach (var kvp in itemCounts)
             CreateOrUpdateIcon(kvp.Key);
+
+        ApplyItemLayout();
     }
 
     void CreateOrUpdateIcon(string itemKey)
@@ -172,17 +178,63 @@ public class RogueDifficultyManager : MonoBehaviour
 
     public void AddItem(BaseItem item)
     {
-        if (item == null)
-        {
-            Plugin.Logger.LogError("AddItem called with null item!");
-            return;
-        }
+        if (item == null) { Plugin.Logger.LogError("AddItem called with null item!"); return; }
 
         string itemKey = item.ItemName;
         itemRefs[itemKey] = item;
         itemCounts[itemKey] = itemCounts.TryGetValue(itemKey, out int c) ? c + 1 : 1;
+        if (!pickupOrder.ContainsKey(itemKey)) pickupOrder[itemKey] = pickupCounter++;
 
-        CreateOrUpdateIcon(itemKey); // no-op if the Thorn module isn't up yet
+        CreateOrUpdateIcon(itemKey);
+        ApplyItemLayout();
+    }
+
+    public void ApplyItemLayout()
+    {
+        if (itemParent == null) return;
+
+        int perRow = Mathf.Max(1, UIModuleItems.ItemsPerRow.Value);
+        int max = Mathf.Max(0, UIModuleItems.MaxIcons.Value);
+        var mode = UIModuleItems.Sorting.Value;
+        bool desc = UIModuleItems.Descending.Value;
+
+        lastPerRow = perRow; lastMax = max; lastSort = mode; lastDesc = desc;
+
+        itemParent.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+        itemParent.constraintCount = perRow;
+
+        var keys = new List<string>(itemCounts.Keys);
+        keys.Sort((a, b) => CompareItems(a, b, mode));
+        if (desc) keys.Reverse();
+
+        for (int i = 0; i < keys.Count; i++)
+        {
+            if (!itemUIObjects.TryGetValue(keys[i], out GameObject obj) || obj == null) continue;
+            obj.transform.SetSiblingIndex(i);
+            obj.SetActive(i < max);
+        }
+    }
+
+    int CompareItems(string a, string b, SortingMode mode)
+    {
+        int result = 0;
+        switch (mode)
+        {
+            case SortingMode.Rarity:
+                result = itemRefs[a].Rarity.CompareTo(itemRefs[b].Rarity); // adjust to your field
+                break;
+            case SortingMode.Name:
+                result = string.Compare(DisplayName(a), DisplayName(b), StringComparison.OrdinalIgnoreCase);
+                break;
+        }
+        if (result == 0) result = pickupOrder[a].CompareTo(pickupOrder[b]); // total order => stable results
+        return result;
+    }
+
+    string DisplayName(string key)
+    {
+        var it = itemRefs[key];
+        return string.IsNullOrEmpty(it.NameDisplayOverride) ? it.ItemName : it.NameDisplayOverride;
     }
 
     public void RemoveItem(BaseItem item, int stacksRemoved = 1)

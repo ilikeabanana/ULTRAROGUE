@@ -93,12 +93,12 @@ namespace Ultrarogue.Items
         const float DamageAddition = 0.05f;
         const int HealthLeft = 20;
         const int damage = 25;
-
+        public override Rarity Rarity => Rarity.Alchemy;
         public override string ItemName => "Blood Oath";
         public override string itemDescription => $"Upon entering a new floor, continuously damage yourself by {damage} until you are at {HealthLeft} hp" +
             $", Gain +{DamageAddition}% (+{DamageAddition}% per stack) for every damage taken.";
 
-        Change dmgChange;
+        Change dmgChange = new Change();
 
         public override void OnStart()
         {
@@ -110,11 +110,17 @@ namespace Ultrarogue.Items
             base.OnNewFloor(count);
             float damageToAdd = 0;
 
+            int damageToDo = damage;
+
             dmgChange.percentage = 0;
             while (NewMovement.Instance.hp > HealthLeft)
             {
+                while(NewMovement.Instance.hp - damageToDo < HealthLeft)
+                {
+                    damageToDo -= 5;
+                }
                 BloodMachine.BloodMachined = true; // Prevent on damage effects to execute.
-                NewMovement.Instance.GetHurt(damage, false);
+                NewMovement.Instance.GetHurt(damageToDo, false);
                 BloodMachine.BloodMachined = false;
 
                 Object.Instantiate(AssetsManager.BSHead, NewMovement.Instance.transform.position, Quaternion.identity); // Blood effects.

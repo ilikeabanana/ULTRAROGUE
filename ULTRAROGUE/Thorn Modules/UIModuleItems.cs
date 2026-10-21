@@ -10,11 +10,19 @@ namespace Ultrarogue.Thorn_Modules
     public class UIModuleItems : FramedHudModule
     {
         static GameObject ItemsUI = null;
-        Setting<int> MaxIcons;
+        public static Setting<int> MaxIcons;
+        public static Setting<int> ItemsPerRow;
+        public static Setting<SortingMode> Sorting;
+        public static Setting<bool> Descending;
+
 
         public UIModuleItems() : base("items.UI.ultrarogue", "Items UI", "UI to show your items")
         {
             MaxIcons = CreateSetting<int>("items.UI.ultrarogue.max.icons", "Max Icons", "The Maximum Icons that can show.", 20);
+            ItemsPerRow = CreateSetting<int>("items.UI.ultrarogue.items.row", "Items per Row", "How many items can be present in a row.", 4);
+            CreateHeader("items.UI.ultrarogue.header", "Sorting");
+            Sorting = CreateSetting<SortingMode>("items.UI.ultrarogue.items.sorting", "Sorting Mode", "How the items are sorted.", SortingMode.TimePickedUp);
+            Descending = CreateSetting<bool>("items.UI.ultrarogue.items.descending", "Descending", "Wether the sorting is descending or ascending", true);
         }
 
         protected override GameObject CreateContentObject()
@@ -43,5 +51,11 @@ namespace Ultrarogue.Thorn_Modules
 
             return content;
         }
+    }
+    public enum SortingMode
+    {
+        TimePickedUp,
+        Rarity,
+        Name,
     }
 }

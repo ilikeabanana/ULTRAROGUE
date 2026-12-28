@@ -1,4 +1,4 @@
-﻿using BepInEx;
+using BepInEx;
 using BepInEx.Bootstrap;
 using BepInEx.Logging;
 using GameConsole;
@@ -277,6 +277,7 @@ namespace Ultrarogue
             weapons.Clear();
         }
 
+        public static BaseCharacter? LastSelectedCharacter = null;
         public static void LoadLevel(string seed, bool isRestart = false)
         {
             if (!isRestart)
@@ -285,6 +286,27 @@ namespace Ultrarogue
                 GameSeed = GenerateRandomString(6);
             else
                 GameSeed = seed;
+
+
+            // save last selected character for restart functionality
+            if (SelectedChar != null) LastSelectedCharacter = SelectedChar;
+            else if (LastSelectedCharacter != null) SelectedChar = LastSelectedCharacter;
+            else SelectedChar = characters[0];
+
+            // Restore time flow
+            if (MonoSingleton<TimeController>.Instance != null)
+            {
+                MonoSingleton<TimeController>.Instance.controlTimeScale = true;
+                MonoSingleton<TimeController>.Instance.timeScale = 1f;
+            }
+            Time.timeScale = 1f;
+
+            // Restore Audio system (gets disabled in RogueFinalRank)
+            if (MonoSingleton<AudioMixerController>.Instance != null)
+            {
+                MonoSingleton<AudioMixerController>.Instance.forceOff = false;
+            }
+
             SelectedChar.OnRunStart();
             Reset();
 
@@ -492,9 +514,25 @@ namespace Ultrarogue
             normalMoveSpeed = NewMovement.Instance.walkSpeed;
             normalairAccelaration = NewMovement.Instance.airAcceleration;
             normalJumpHeight = NewMovement.Instance.jumpPower;
+        }
 
+        // Make restart button work
+        [HarmonyPatch(typeof(OptionsManager), nameof(OptionsManager.RestartMission))]
+        [HarmonyPrefix]
+        public static bool OnRestart(OptionsManager __instance)
+        {
+            if (!isInRogueScene()) return true;
 
+            __instance.UnPause();
 
+            if (SelectedChar == null && LastSelectedCharacter != null)
+            {
+                SelectedChar = LastSelectedCharacter;
+            }
+
+            LoadLevel(seed: "", isRestart: true);
+
+            return false;
         }
 
         void Update()
@@ -567,7 +605,7 @@ namespace Ultrarogue
                 RogueDifficultyManager.Instance.MoveStage();
                 HudMessageReceiver.Instance.SendHudMessage($"Difficulty: {RogueDifficultyManager.Instance.Difficulty}");
                 Logger.LogInfo("[DEBUG] Layout ready! Enemies spawned in all non-start rooms.");
-                
+
             }
 
             // ── F6 → Destroy layout ─────────────────────────────────────────────
@@ -2767,9 +2805,9 @@ namespace Ultrarogue
 
         }
     }
-
-
 }
+
+
 
 // Every day, i imagine a future where i can be with you
 // In my hand is a pen that will write a poem of me and you

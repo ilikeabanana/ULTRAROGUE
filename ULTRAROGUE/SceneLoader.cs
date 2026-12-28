@@ -161,6 +161,7 @@ public static class SceneLoader
             SceneHelper.LastScene = SceneHelper.CurrentScene;
 
         SceneHelper.CurrentScene = SceneName;
+        GameStateManager.Instance.currentCustomGame = new CustomGameDetails();
 
         // hide the loading blocker and stuff
         logger.LogInfo("Scene loaded!");

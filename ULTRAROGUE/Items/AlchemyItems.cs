@@ -93,12 +93,15 @@ namespace Ultrarogue.Items
         const float DamageAddition = 0.05f;
         const int HealthLeft = 20;
         const int damage = 25;
+        const float HitDelay = 0.25f; // Seconds between hits, tweak to taste.
+
         public override Rarity Rarity => Rarity.Alchemy;
         public override string ItemName => "Blood Oath";
         public override string itemDescription => $"Upon entering a new floor, continuously damage yourself by {damage} until you are at {HealthLeft} hp" +
-            $", Gain +{DamageAddition}% (+{DamageAddition}% per stack) for every damage taken.";
+            $", Gain +{DamageAddition * 100f}% (+{DamageAddition * 100f}% per stack) for every damage taken.";
 
         Change dmgChange = new Change();
+        Coroutine drainRoutine;
 
         public override void OnStart()
         {
@@ -108,27 +111,38 @@ namespace Ultrarogue.Items
         public override void OnNewFloor(int count)
         {
             base.OnNewFloor(count);
-            float damageToAdd = 0;
 
-            int damageToDo = damage;
+            if (drainRoutine != null)
+                NewMovement.Instance.StopCoroutine(drainRoutine);
 
             dmgChange.percentage = 0;
-            while (NewMovement.Instance.hp > HealthLeft)
+            drainRoutine = NewMovement.Instance.StartCoroutine(DrainHealth());
+        }
+
+        System.Collections.IEnumerator DrainHealth()
+        {
+            NewMovement player = NewMovement.Instance;
+
+            while (!player.dead && player.hp > HealthLeft)
             {
-                while(NewMovement.Instance.hp - damageToDo < HealthLeft)
-                {
-                    damageToDo -= 5;
-                }
-                BloodMachine.BloodMachined = true; // Prevent on damage effects to execute.
-                NewMovement.Instance.GetHurt(damageToDo, false);
+                yield return new WaitForSeconds(HitDelay);
+
+                int damageToDo = Mathf.Min(damage, player.hp - HealthLeft);
+                if (player.dead || damageToDo <= 0) break;
+
+                int hpBefore = player.hp;
+                
+                BloodMachine.BloodMachined = true;
+                player.GetHurt(damageToDo, false);
                 BloodMachine.BloodMachined = false;
 
-                Object.Instantiate(AssetsManager.BSHead, NewMovement.Instance.transform.position, Quaternion.identity); // Blood effects.
+                if (player.hp >= hpBefore) break;
 
-                damageToAdd += DamageAddition; // Add onto the damage
+                Object.Instantiate(AssetsManager.BSHead, player.transform.position, Quaternion.identity); // Blood effects.
+                dmgChange.percentage += DamageAddition;
             }
 
-            dmgChange.percentage = damageToAdd;
+            drainRoutine = null;
         }
     }
     public class WildCard : ActiveItem

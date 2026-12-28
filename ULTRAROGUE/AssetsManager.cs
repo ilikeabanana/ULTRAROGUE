@@ -58,6 +58,9 @@ public class AssetsManager
     public static GameObject KeyPrefab;
     public static GameObject CoinPrefab;
 
+    public static InputActionAsset RogueInputs;
+    public static InputAction UseActiveKey;
+
 
     private static bool _initStarted = false;
 
@@ -216,6 +219,18 @@ public class AssetsManager
         boss = Addressables.LoadAssetAsync<GameObject>("Assets/Modding/RogueMode/Custom Bosses/" + name).WaitForCompletion();
 
         CustomBosses.Add(name, boss);
+
+        return boss;
+    }
+    static Dictionary<string, GameObject> CustomEnemies = new Dictionary<string, GameObject>();
+    public static GameObject GetCustomEnemy(string name)
+    {
+        if (CustomEnemies.TryGetValue(name, out GameObject boss))
+            return boss;
+
+        boss = Addressables.LoadAssetAsync<GameObject>("Assets/Modding/RogueMode/Custom Enemies/" + name).WaitForCompletion();
+
+        CustomEnemies.Add(name, boss);
 
         return boss;
     }

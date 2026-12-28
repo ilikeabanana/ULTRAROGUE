@@ -17,7 +17,6 @@ using UnityEngine.AI;
 using static Ultrarogue.Plugin;
 using Random = UnityEngine.Random;
 using Ultrarogue.Behaviours;
-using Ultrarogue.Thorn_Modules;
 
 public enum RoomType
 {
@@ -95,6 +94,10 @@ public class Room : MonoBehaviour
     public float ChallengeWaveMultiplier = 1.42f;
 
     private bool inChallengeSequence = false;
+
+    [Header("Override Stuff")]
+    public bool UseOverrideSpawnCredits = false;
+    public bool UseOverrideSpawnChance = false;
 
     /// <summary>
     /// Dynamically fetches the correct exit transform based on which grid cell is being checked.
@@ -188,7 +191,7 @@ public class Room : MonoBehaviour
                 StartCoroutine(SpawnBoss());
                 break;
 
-            case RoomType.Normal: 
+            case RoomType.Normal:
                 int c = Plugin.GetItemCount("Dual Gun");
                 if (c > 0)
                     if (Plugin.canExecute(Plugin.LogarithmicChance(c - 1, 0.10f, 0.05f, 0.9f) * 100, ""))
@@ -266,11 +269,11 @@ public class Room : MonoBehaviour
 
     private readonly struct PlannedSpawn
     {
-        public readonly EnemyType type;
+        public readonly RogueEnemy enemy;
         public readonly int radianceBuffs;
-        public PlannedSpawn(EnemyType type, int radianceBuffs)
+        public PlannedSpawn(RogueEnemy enemy, int radianceBuffs)
         {
-            this.type = type;
+            this.enemy = enemy;
             this.radianceBuffs = radianceBuffs;
         }
     }
@@ -328,7 +331,7 @@ public class Room : MonoBehaviour
             if (!isFinalWave)
                 yield return new WaitForSeconds(1f);
         }
-    } 
+    }
 
     IEnumerator SpawnEnemies()
     {
@@ -341,58 +344,52 @@ public class Room : MonoBehaviour
         Plugin.Logger.LogInfo($"Room has {SpawnCredits} spawn credits because difficulty is {RogueDifficultyManager.Instance.Difficulty}");
         isFighting = true;
 
-        var enemyCounts = new Dictionary<EnemyType, int>();
+        var enemyCounts = new Dictionary<RogueEnemy, int>();
+        int currentFloor = RogueDifficultyManager.Instance.floor;
 
         if (CurseManager.HasCurse("Curse of The Champion"))
         {
-            // Build a list of all spawnable enemy types sorted most expensive -> cheapest.
-            // Apply curse remapping first, deduplicate, then filter & sort.
-            var allTypes = System.Enum.GetValues(typeof(EnemyType))
-                .Cast<EnemyType>()
-                .Where(t => RogueDifficultyManager.Instance.CanSpawn(t))
-                .Select(t => CurseManager.getCursedEnemy(t))
+            // All spawnable enemies sorted most expensive -> cheapest.
+            // Apply curse remapping first, then filter, deduplicate & sort.
+            var sorted = EnemyRegistry.All
+                .Where(e => e.canSpawn(currentFloor))
+                .Select(e => EnemyRegistry.ApplyCurse(e))
+                .Where(e => e != null && e.canSpawn(currentFloor))
                 .Distinct()
-                .Where(t => RogueDifficultyManager.Instance.CanSpawn(t))
-                .OrderByDescending(t => RogueDifficultyManager.Instance.GetCost(t))
+                .OrderByDescending(e => e.cost)
                 .ToList();
 
-            // Walk the sorted list, spending as many credits as possible on each type in order.
-            foreach (EnemyType enemyType in allTypes)
+            // Walk the sorted list, spending as many credits as possible on each in order.
+            foreach (RogueEnemy enemy in sorted)
             {
                 if (SpawnCredits <= 0) break;
 
-                int cost = RogueDifficultyManager.Instance.GetCost(enemyType);
-                if (cost <= 0 || SpawnCredits < cost) continue;
+                int amount = SpawnCredits / enemy.cost;
+                if (amount <= 0) continue;
+                SpawnCredits -= amount * enemy.cost;
 
-                int amountToSpawn = Mathf.FloorToInt(SpawnCredits / cost);
-                SpawnCredits -= amountToSpawn * cost;
-
-                if (!enemyCounts.ContainsKey(enemyType))
-                    enemyCounts[enemyType] = 0;
-                enemyCounts[enemyType] += amountToSpawn;
+                enemyCounts.TryGetValue(enemy, out int current);
+                enemyCounts[enemy] = current + amount;
             }
         }
         else
         {
             int attempts = 0;
-            while (SpawnCredits > 0 && attempts < 250)
+            while (SpawnCredits > 0 && attempts < 250 && EnemyRegistry.All.Count > 0)
             {
                 attempts++;
-                EnemyType randomEnemy = (EnemyType)enemyRando.Next(0, System.Enum.GetValues(typeof(EnemyType)).Length);
+                RogueEnemy enemy = EnemyRegistry.All[enemyRando.Next(0, EnemyRegistry.All.Count)];
 
-                randomEnemy = CurseManager.getCursedEnemy(randomEnemy);
-                if (!RogueDifficultyManager.Instance.CanSpawn(randomEnemy)) continue;
+                enemy = EnemyRegistry.ApplyCurse(enemy);
+                if (enemy == null || !enemy.canSpawn(currentFloor)) continue;
+                if (SpawnCredits - enemy.cost < 0) continue;
 
-                int cost = RogueDifficultyManager.Instance.GetCost(randomEnemy);
-                if (SpawnCredits - cost < 0) continue;
+                int amountCanSpawn = SpawnCredits / enemy.cost;
+                int amount = enemyRando.Next(1, Mathf.Max(1, (amountCanSpawn + 1) / 2));
+                SpawnCredits -= amount * enemy.cost;
 
-                int amountCanSpawn = Mathf.FloorToInt(SpawnCredits / cost);
-                int amountToSpawn = enemyRando.Next(1, Mathf.Max(1, (amountCanSpawn + 1) / 2));
-                SpawnCredits -= amountToSpawn * cost;
-
-                if (!enemyCounts.ContainsKey(randomEnemy))
-                    enemyCounts[randomEnemy] = 0;
-                enemyCounts[randomEnemy] += amountToSpawn;
+                enemyCounts.TryGetValue(enemy, out int current);
+                enemyCounts[enemy] = current + amount;
             }
         }
 
@@ -400,16 +397,16 @@ public class Room : MonoBehaviour
 
         foreach (var kvp in enemyCounts)
         {
-            EnemyType enemyType = kvp.Key;
+            RogueEnemy enemy = kvp.Key;
             int totalCount = kvp.Value;
 
-            int baseC = RogueDifficultyManager.Instance.GetCountBeforeRadiance(enemyType);
+            int baseC = enemy.countBeforeRadiance;
             List<int> thresholds = new List<int>();
             float t = baseC;
             while (true)
             {
                 int rounded = Mathf.RoundToInt(t);
-                if (rounded > totalCount) break;
+                if (rounded <= 0 || rounded > totalCount) break;
                 thresholds.Add(rounded);
                 float next = t * Mathf.Sqrt(t);
                 if (next <= t) break;
@@ -427,9 +424,9 @@ public class Room : MonoBehaviour
             }
 
             for (int i = 0; i < remaining; i++)
-                spawnPlan.Add(new PlannedSpawn(enemyType, 0));
+                spawnPlan.Add(new PlannedSpawn(enemy, 0));
             foreach (int buffs in radianceBuffCounts)
-                spawnPlan.Add(new PlannedSpawn(enemyType, buffs));
+                spawnPlan.Add(new PlannedSpawn(enemy, buffs));
         }
 
         // Hard enemy cap: trim overflow entries, then redistribute their credit value
@@ -447,7 +444,7 @@ public class Room : MonoBehaviour
             // Tally the credit value of every enemy that won't fit.
             int overflowBudget = 0;
             for (int i = HardEnemyCap; i < spawnPlan.Count; i++)
-                overflowBudget += RogueDifficultyManager.Instance.GetCost(spawnPlan[i].type);
+                overflowBudget += spawnPlan[i].enemy.cost;
 
             spawnPlan.RemoveRange(HardEnemyCap, spawnPlan.Count - HardEnemyCap);
 
@@ -459,7 +456,7 @@ public class Room : MonoBehaviour
             {
                 int totalCost = 0;
                 foreach (var sp in spawnPlan)
-                    totalCost += Mathf.Max(1, RogueDifficultyManager.Instance.GetCost(sp.type));
+                    totalCost += Mathf.Max(1, sp.enemy.cost);
                 float avgCost = (float)totalCost / spawnPlan.Count;
                 int bonusBuffs = Mathf.Max(1, Mathf.RoundToInt(overflowBudget / avgCost));
 
@@ -469,7 +466,7 @@ public class Room : MonoBehaviour
                 {
                     int idx = enemyRando.Next(0, spawnPlan.Count);
                     PlannedSpawn old = spawnPlan[idx];
-                    spawnPlan[idx] = new PlannedSpawn(old.type, old.radianceBuffs + 1);
+                    spawnPlan[idx] = new PlannedSpawn(old.enemy, old.radianceBuffs + 1);
                 }
             }
         }
@@ -517,34 +514,34 @@ public class Room : MonoBehaviour
 
                 PlannedSpawn planned = spawnPlan[spawnedEnemies];
 
-                GameObject enemyPrefab = DefaultReferenceManager.Instance.GetEnemyPrefab(planned.type);
-                if (planned.type == EnemyType.Power)
-                {
-                    enemyPrefab = AssetsManager.funnyPowerIntroSpawn;
-                    _activatorsWereUsed = true;
-                }
-                if (planned.type == EnemyType.MirrorReaper)
-                    enemyPrefab = AssetsManager.GetEnemiesOfType(EnemyType.MirrorReaper).FirstOrDefault()?.gameObject;
+                GameObject enemyPrefab = planned.enemy.getPrefab();
                 if (enemyPrefab == null) continue;
+                if (planned.enemy.delayedSpawn) _activatorsWereUsed = true;
 
                 Transform spawnPt = spawnPoints[enemyRando.Next(0, spawnPoints.Count)];
                 if (spawnPt == null)
                 {
-                    Debug.LogWarning($"[Room] No fitting spawn point for {planned.type} — skipping.");
+                    Debug.LogWarning($"[Room] No fitting spawn point for {planned.enemy.id} — skipping.");
                     continue;
                 }
 
                 Vector3 pos;
+                int tries = 0;
                 do
                 {
                     pos = spawnPt.position + new Vector3(
                         (float)((enemyRando.NextDouble() * 4.0) - 2.0), 0,
                         (float)((enemyRando.NextDouble() * 4.0) - 2.0));
-                } while (IsOutOfBounds(pos));
+                    tries++;
+                    if (NavMesh.SamplePosition(pos, out NavMeshHit hit, 15f, NavMesh.AllAreas))
+                    {
+                        pos = hit.position;
+                    }
+                } while (IsOutOfBounds(pos) && tries <= 45);
 
-                if (isFlying(planned.type)) pos += Vector3.up * 3f;
+                if (planned.enemy.flying) pos += Vector3.up * 3f;
 
-                if (planned.type == ReplacerType && allObjectActivators.Count > 0)
+                if (planned.enemy.vanillaType == ReplacerType && allObjectActivators.Count > 0)
                 {
                     GameObject objectToEnable = allObjectActivators[Random.Range(0, allObjectActivators.Count)];
                     objectToEnable.SetActive(true);
@@ -585,11 +582,12 @@ public class Room : MonoBehaviour
                     if (eid != null)
                         eid.health = scaledHealth;
                 }
-                CurseManager.OnEnemySpawn(eid);
-                if (maskCount > 0 && Random.value <= (0.1f + (0.05f * maskCount)))
-                    eid.puppet = true;
-                if (planned.radianceBuffs > 0 && eid != null)
+
+                if (eid != null)
                 {
+                    if (maskCount > 0 && Random.value <= (0.1f + (0.05f * maskCount)))
+                        eid.puppet = true;
+
                     for (int b = 0; b < planned.radianceBuffs; b++)
                         eid.BuffAll();
                 }
@@ -701,18 +699,18 @@ public class Room : MonoBehaviour
                         {
                             Enemy e = FindEnemyComponent(bossInst);
                             if (bossEntry.healthMod == 0) bossEntry.healthMod = eid.health;
-                           
+
                             totalHealth = bossEntry.healthMod + bossEntry.healthAddition + bossEntry.healthPerFloorMod * floorsActive;
                             eid.health = totalHealth;
                             e.health = totalHealth;
                             e.originalHealth = totalHealth;
                         }
 
-                        if(bossEntry.bossArmor != 0 || bossEntry.bossArmorPerFloor != 0)
+                        if (bossEntry.bossArmor != 0 || bossEntry.bossArmorPerFloor != 0)
                         {
                             float totalArmor = bossEntry.bossArmor + bossEntry.bossArmorPerFloor * floorsActive;
                             BossArmor armor = eid.gameObject.AddComponent<BossArmor>();
-                            armor.Armor = totalArmor;
+                            armor.armorValue = totalArmor;
                         }
 
                         int floorsForRadiance = Mathf.Max(0, RogueDifficultyManager.Instance.floor - bossEntry.startFloor);
@@ -801,11 +799,11 @@ public class Room : MonoBehaviour
             if (RogueDifficultyManager.Instance.floor == 1) return;
             if (Random.value <= 0.75f && Plugin.CurrentDifficulty != 2) return;
 
-            if(door.GetComponent<Door>())
-                door.AddComponent<Lockable>(); 
+            if (door.GetComponent<Door>())
+                door.AddComponent<Lockable>();
             else
                 door.GetComponentInChildren<Door>().gameObject.AddComponent<Lockable>();
-         }
+        }
 
     }
 
@@ -933,12 +931,6 @@ public class Room : MonoBehaviour
         }
     }
 
-    bool isFlying(EnemyType type)
-    {
-        List<EnemyType> flyers = new List<EnemyType>() { EnemyType.Drone, EnemyType.Mindflayer, EnemyType.Providence, EnemyType.Virtue, EnemyType.Mandalore, EnemyType.Power };
-        return flyers.Contains(type);
-    }
-
     bool tookNoDamage = true;
 
     Transform getPlc()
@@ -969,7 +961,7 @@ public class Room : MonoBehaviour
 
         if (!isBossRoom && roomType != RoomType.ChallengeRoom)
         {
-            
+
 
             if (!Plugin.SelectedChar.HasPassive(Passive.HealFromBlood) && Plugin.SelectedChar.GetType() != typeof(Filth))
             {
@@ -1002,7 +994,7 @@ public class Room : MonoBehaviour
                 }
                 else if (chanceVal <= 0.44f)
                 {
-                    if(SettingsModule.CoinPickups.Value)
+                    if (SettingsManager.CoinPickups)
                         KeyPickup.CreatePickup(getPlc());
                     else
                         RogueDifficultyManager.Instance.Keys++;
@@ -1024,11 +1016,11 @@ public class Room : MonoBehaviour
                     int goldAmount = enemyRando.Next(1, tookNoDamage ? 4 : 3);
 
                     HudMessageReceiver.Instance.SendHudMessage($"You received {goldAmount} gold");
-                    if (!SettingsModule.CoinPickups.Value)
+                    if (!SettingsManager.CoinPickups)
                         RogueDifficultyManager.Instance.Gold += goldAmount;
                     else
                         for (int i = 0; i < goldAmount; i++)
-                                GoldPickup.CreatePickup(getPlc());
+                            GoldPickup.CreatePickup(getPlc());
                     if (tookNoDamage)
                         Debug.Log($"[Room] Flawless clear! Awarded {goldAmount} gold.");
                 }

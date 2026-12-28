@@ -3,7 +3,6 @@ using System.Collections;
 using System.Collections.Generic;
 using Ultrarogue;
 using Ultrarogue.SceneStuff;
-using Ultrarogue.Thorn_Modules;
 using UnityEngine;
 using UnityEngine.AddressableAssets;
 using UnityEngine.Events;
@@ -50,7 +49,7 @@ public class Chest : MonoBehaviour
         {
             anim.Play("Open", 0, 1);
             anim.Update(0);
-            if (SettingsModule.DestroyChestsOnOpen.Value) Destroy(gameObject);
+            if (SettingsManager.DestroyChestsOnOpen) Destroy(gameObject);
         }
     }
 
@@ -75,7 +74,7 @@ public class Chest : MonoBehaviour
             pickedUp = true;
 
             anim.SetTrigger("Open");
-            if (SettingsModule.DestroyChestsOnOpen.Value)
+            if (SettingsManager.DestroyChestsOnOpen)
                 Destroy(gameObject, 15);
             OpenChest();
         }

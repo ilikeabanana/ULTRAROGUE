@@ -407,8 +407,8 @@ public class RoomGenerator : MonoBehaviour
             if (currentTheme.largeRoomPrefabs != null && currentTheme.largeRoomPrefabs.Count > 0)
             {
                 List<Room> largeCandidates = currentTheme.largeRoomPrefabs.FindAll(p =>
-                    LargeRoomCellsFree(gridPos, p.RoomSizeWidth, p.RoomSizeHeight));
-
+                LargeRoomCellsFree(gridPos, p.RoomSizeWidth, p.RoomSizeHeight) &&
+                LargeRoomFitsNeighbours(p, gridPos));
                 if (largeCandidates.Count > 0 && RogueDifficultyManager.RoomRNG.Next(0, currentTheme.roomPrefabs.Count + largeCandidates.Count) == 0)
                 {
                     prefab = largeCandidates[RogueDifficultyManager.RoomRNG.Next(0, largeCandidates.Count)];
@@ -420,12 +420,12 @@ public class RoomGenerator : MonoBehaviour
             List<Room> fullyCompatible = pool.FindAll(p => PrefabFitsNeighbours(p, gridPos));
 
             if (fullyCompatible.Count > 0)
-                prefab = fullyCompatible[RogueDifficultyManager.RoomRNG.Next(0, fullyCompatible.Count)];
+                prefab = PickWeightedRoom(fullyCompatible);
             else
             {
                 Debug.LogWarning($"[RoomGenerator] No fully-compatible prefab found at {gridPos}; " +
                                   "falling back to partially-compatible pool.");
-                prefab = pool[RogueDifficultyManager.RoomRNG.Next(0, pool.Count)];
+                prefab = PickWeightedRoom(pool);
             }
         }
 
@@ -440,7 +440,7 @@ public class RoomGenerator : MonoBehaviour
         Room room = Instantiate(prefab, worldPos, Quaternion.identity);
         room.position = gridPos;
         room.roomType = RoomType.Normal;
-        room.SpawnCredits = isStart ? 0 : 3;
+        room.SpawnCredits = isStart ? 0 : room.UseOverrideSpawnCredits ? room.SpawnCredits : 3;
 
         if (!isStart) AlignRoomToNeighborExit(room, gridPos);
 
@@ -617,6 +617,43 @@ public class RoomGenerator : MonoBehaviour
 
         return null;
     }
+    /// <summary>The exit a large room has on one outer face of one of its cells (null if none).</summary>
+    static Transform GetLargeRoomExit(Room source, Vector2Int dir, int lx, int ly)
+    {
+        Transform[] exits;
+        int idx;
+
+        if (dir == Vector2Int.left) { exits = source.exitsLeft; idx = -ly; }
+        else if (dir == Vector2Int.right) { exits = source.exitsRight; idx = -ly; }
+        else if (dir == Vector2Int.up) { exits = source.exitsTop; idx = lx; }
+        else { exits = source.exitsBottom; idx = lx; }
+
+        return (exits != null && idx >= 0 && idx < exits.Length) ? exits[idx] : null;
+    }
+
+    /// <summary>
+    /// True when every placed neighbour with an exit facing the footprint
+    /// gets a matching exit from the large room.
+    /// </summary>
+    bool LargeRoomFitsNeighbours(Room prefab, Vector2Int anchor)
+    {
+        for (int lx = 0; lx < prefab.RoomSizeWidth; lx++)
+        {
+            for (int ly = 0; ly > -prefab.RoomSizeHeight; ly--)
+            {
+                Vector2Int cell = anchor + new Vector2Int(lx, ly);
+
+                foreach (var dir in directions)
+                {
+                    // Internal edges are skipped: the footprint's own cells aren't placed yet.
+                    if (!placedRooms.TryGetValue(cell + dir, out Room neighbour)) continue;
+                    if (!RoomHasExit(neighbour, -dir)) continue;
+                    if (GetLargeRoomExit(prefab, dir, lx, ly) == null) return false;
+                }
+            }
+        }
+        return true;
+    }
     /// <summary>
     /// Returns true when every grid cell a large room (w×h) would occupy starting
     /// at <paramref name="anchor"/> is currently unoccupied.
@@ -663,7 +700,46 @@ public class RoomGenerator : MonoBehaviour
 
         return anchor;
     }
+    float GetSpawnWeight(Room prefab) =>
+    prefab.UseOverrideSpawnChance ? Mathf.Max(0f, prefab.spawnChance) : 1f;
 
+    /// <summary>Picks a normal room from the pool, respecting spawn chance overrides.</summary>
+    Room PickWeightedRoom(List<Room> pool)
+    {
+        // No overrides: pick exactly as before, so existing seeds don't change.
+        if (!pool.Exists(p => p.UseOverrideSpawnChance))
+            return pool[RogueDifficultyManager.RoomRNG.Next(0, pool.Count)];
+
+        float total = pool.Sum(p => GetSpawnWeight(p));
+
+        // Every candidate is set to 0, but a room is still needed here.
+        if (total <= 0f)
+            return pool[RogueDifficultyManager.RoomRNG.Next(0, pool.Count)];
+
+        double roll = RogueDifficultyManager.RoomRNG.NextDouble() * total;
+        foreach (Room prefab in pool)
+        {
+            roll -= GetSpawnWeight(prefab);
+            if (roll < 0) return prefab;
+        }
+
+        return pool.FindLast(p => GetSpawnWeight(p) > 0f); // float rounding safety
+    }
+    /// <summary>
+    /// Rolls whether a special room should spawn. Uses the prefab's spawnChance when
+    /// UseOverrideSpawnChance is set, otherwise the generator's default chance.
+    /// </summary>
+    bool RollSpawnChance(Room prefab, float defaultChance)
+    {
+        if (prefab == null) return false;
+
+        float chance = prefab.UseOverrideSpawnChance ? prefab.spawnChance : defaultChance;
+
+        // Guaranteed rooms don't consume an RNG roll, so existing seeds aren't shifted.
+        if (chance >= 1f) return true;
+
+        return RogueDifficultyManager.RoomRNG.NextDouble() <= chance;
+    }
     // ─── Special rooms ────────────────────────────────────────────────────────
 
     void PlaceSpecialRooms()
@@ -885,7 +961,7 @@ public class RoomGenerator : MonoBehaviour
         if (room.roomType != RoomType.ChallengeRoom)
             room.SpawnCredits = 0;
         else
-            room.SpawnCredits = 3;
+            room.SpawnCredits = room.UseOverrideSpawnCredits ? room.SpawnCredits : 3;;
 
         AlignRoomToNeighborExit(room, pos);
 
@@ -898,12 +974,10 @@ public class RoomGenerator : MonoBehaviour
         List<Room> compatible = currentTheme.roomPrefabs.FindAll(p => PrefabFitsNeighbours(p, gridPos));
 
         if (compatible.Count > 0)
-            return compatible[RogueDifficultyManager.RoomRNG.Next(0, compatible.Count)];
+            return PickWeightedRoom(compatible);
 
         Debug.LogWarning($"[RoomGenerator] No fully-compatible normal prefab for {gridPos}; using any.");
-        return currentTheme.roomPrefabs.Count > 0
-            ? currentTheme.roomPrefabs[RogueDifficultyManager.RoomRNG.Next(0, currentTheme.roomPrefabs.Count)]
-            : null;
+        return currentTheme.roomPrefabs.Count > 0 ? PickWeightedRoom(currentTheme.roomPrefabs) : null;
     }
 
     // ─── Boss room ────────────────────────────────────────────────────────────
@@ -1238,12 +1312,12 @@ public class RoomGenerator : MonoBehaviour
             List<Room> bridgeCandidates = currentTheme.roomPrefabs.FindAll(p => PrefabFitsNeighbours(p, bestGap));
             if (bridgeCandidates.Count == 0) bridgeCandidates = currentTheme.roomPrefabs;
 
-            Room bridgePrefab = bridgeCandidates[RogueDifficultyManager.RoomRNG.Next(0, bridgeCandidates.Count)];
+            Room bridgePrefab = PickWeightedRoom(bridgeCandidates);
             Vector3 bridgeWorld = new Vector3(bestGap.x * currentTheme.roomWidth, 0f, bestGap.y * currentTheme.roomHeight);
             Room bridge = Instantiate(bridgePrefab, bridgeWorld, Quaternion.identity);
             bridge.position = bestGap;
             bridge.roomType = RoomType.Normal;
-            bridge.SpawnCredits = 3;
+            bridge.SpawnCredits = bridge.UseOverrideSpawnCredits ? bridge.SpawnCredits : 3; ;
 
             AlignRoomToNeighborExit(bridge, bestGap);
 

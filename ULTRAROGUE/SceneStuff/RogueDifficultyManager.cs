@@ -6,7 +6,6 @@ using Ultrarogue;
 using Ultrarogue.Characters;
 using Ultrarogue.Items;
 using Ultrarogue.SceneStuff;
-using Ultrarogue.Thorn_Modules;
 using UnityEngine;
 using UnityEngine.AddressableAssets;
 using UnityEngine.EventSystems;
@@ -43,17 +42,8 @@ public class RogueDifficultyManager : MonoBehaviour
     public static System.Random KeyEaterRNG;
     bool keepOpen;
     float doubleTap;
-
-    Dictionary<string, int> pickupOrder = new Dictionary<string, int>();
-    int pickupCounter;
-    int lastMax = -1, lastPerRow = -1;
-    SortingMode lastSort;
-    bool lastDesc;
-
-    Dictionary<string, BaseItem> itemRefs; // so the UI can be rebuilt
     void Awake()
     {
-
         ItemRNG = new System.Random(Plugin.GameSeed.GetHashCode());
         GambleItemRNG = new System.Random(Plugin.GameSeed.GetHashCode() * 2); // Considering you can infinitely gamble, it might cause rng issues.
         RoomRNG = new System.Random(Plugin.GameSeed.GetHashCode() / 2);
@@ -62,22 +52,29 @@ public class RogueDifficultyManager : MonoBehaviour
         ChestRNG = new System.Random((int)Mathf.PingPong(Plugin.GameSeed.GetHashCode(), 2)); // Im using random calculations
         KeyEaterRNG = new System.Random((int)Mathf.DeltaAngle(Plugin.GameSeed.GetHashCode(), 2));
         Instance = this;
+        EnemyRegistry.Init();   // has to come after Instance = this
         Difficulty = Plugin.CurrentDifficulty;
 
         itemCounts = new Dictionary<string, int>();
         itemUIObjects = new Dictionary<string, GameObject>();
 
-        itemCounts = new Dictionary<string, int>();
-        itemUIObjects = new Dictionary<string, GameObject>();
-        itemRefs = new Dictionary<string, BaseItem>();
-
-        // Starting items: data only. The icons get built once the Thorn module hands us the grid.
-        foreach (var item in Plugin.items)
-            AddItem(item.Key);
+        itemsUI = GameObject.Find("Items").transform.Find("Panel").gameObject;
+        itemsUI.SetActive(true);
+        itemParent = itemsUI.GetComponent<GridLayoutGroup>();
 
         Transform stats = GameObject.Find("Items").transform.Find("Stats");
+         
+        statSpeedText = stats.Find("StatSpeed/Stt").GetComponent<TMP_Text>();
+        statDamageText = stats.Find("StatDamage/Stt").GetComponent<TMP_Text>();
+        statAtkSpeedText = stats.Find("StatAtkSpeed/Stt").GetComponent<TMP_Text>();
 
+        if (Plugin.SelectedChar.GetType() == typeof(Filth))
+        { 
+            stats.Find("StatAtkSpeed").gameObject.SetActive(false);
+        }
 
+        statCooldownText = stats.Find("StatCooldown/Stt").GetComponent<TMP_Text>();
+        statFloorText = stats.Find("StatFloor/Stt").GetComponent<TMP_Text>();
 
         // Show the starting items
         foreach (var item in Plugin.items)
@@ -89,7 +86,7 @@ public class RogueDifficultyManager : MonoBehaviour
         tooltipHost.transform.SetParent(GameObject.Find("Items").transform.root, false); // top of canvas
         tooltipHost.AddComponent<ItemTooltip>();
 
-       
+
     }
     void Start()
     {
@@ -121,154 +118,190 @@ public class RogueDifficultyManager : MonoBehaviour
     GameObject charge;
     GameObject currentActiveImage;
 
-    public void SetItemParent(GridLayoutGroup parent)
+    void UpdateStatsUI()
     {
-        itemParent = parent;
-        itemUIObjects.Clear();
-        if (itemParent == null) return;
+        if (NewMovement.Instance == null) return;
 
-        foreach (var kvp in itemCounts)
-            CreateOrUpdateIcon(kvp.Key);
+        // Movement speed
+        float speed = NewMovement.Instance.walkSpeed;
+        float baseSpeed = Plugin.Instance.normalMoveSpeed;
 
-        ApplyItemLayout();
+        float speedMult = speed / baseSpeed;
+
+        // Attack speed
+        float atkSpeed = Plugin.AttackSpeed.CalculateChanges(1f);
+
+        // Damage
+        float dmg = Plugin.globalDamageMult.CalculateChanges(1f);
+
+        // Cooldown
+        float cd = Plugin.cooldownReduction.CalculateChanges(1f);
+
+        // Apply text
+        statSpeedText.text = $"x{speedMult:F2}";
+        statDamageText.text = $"x{dmg:F2}";
+        statAtkSpeedText.text = $"x{atkSpeed:F2}";
+        statCooldownText.text = $"x{cd:F2}";
+        statFloorText.text = $"{floor}";
     }
-
-    void CreateOrUpdateIcon(string itemKey)
-    {
-        if (itemParent == null) return;
-        if (!itemRefs.TryGetValue(itemKey, out BaseItem item)) return;
-
-        int count = itemCounts[itemKey];
-
-        if (itemUIObjects.TryGetValue(itemKey, out GameObject existing) && existing != null)
-        {
-            TMP_Text label = existing.GetComponentInChildren<TMP_Text>();
-            if (label != null) label.text = count > 1 ? $"(x{count})" : "";
-            return;
-        }
-
-        GameObject container = new GameObject(itemKey);
-        container.transform.SetParent(itemParent.transform, false);
-
-        Image icon = container.AddComponent<Image>();
-        if (item.ItemIcon != null) icon.sprite = item.ItemIcon;
-        else Plugin.Logger.LogWarning($"Item '{itemKey}' has no icon!");
-        if (item.materialOverride != null) icon.material = item.materialOverride;
-
-        container.AddComponent<ItemHoverHandler>().Item = item;
-
-        GameObject labelObj = new GameObject("CountLabel");
-        labelObj.transform.SetParent(container.transform, false);
-
-        TMP_Text countText = labelObj.AddComponent<TextMeshProUGUI>();
-        countText.text = count > 1 ? $"(x{count})" : "";
-        countText.fontSize = 14;
-        countText.alignment = TextAlignmentOptions.BottomRight;
-        countText.color = Color.white;
-        countText.raycastTarget = false;
-
-        RectTransform rt = labelObj.GetComponent<RectTransform>();
-        rt.anchorMin = Vector2.zero;
-        rt.anchorMax = Vector2.one;
-        rt.offsetMin = Vector2.zero;
-        rt.offsetMax = Vector2.zero;
-
-        itemUIObjects[itemKey] = container;
-    }
-
-    public void AddItem(BaseItem item)
-    {
-        if (item == null) { Plugin.Logger.LogError("AddItem called with null item!"); return; }
-
-        string itemKey = item.ItemName;
-        itemRefs[itemKey] = item;
-        itemCounts[itemKey] = itemCounts.TryGetValue(itemKey, out int c) ? c + 1 : 1;
-        if (!pickupOrder.ContainsKey(itemKey)) pickupOrder[itemKey] = pickupCounter++;
-
-        CreateOrUpdateIcon(itemKey);
-        ApplyItemLayout();
-    }
-
-    public void ApplyItemLayout()
-    {
-        if (itemParent == null) return;
-
-        int perRow = Mathf.Max(1, UIModuleItems.ItemsPerRow.Value);
-        int max = Mathf.Max(0, UIModuleItems.MaxIcons.Value);
-        var mode = UIModuleItems.Sorting.Value;
-        bool desc = UIModuleItems.Descending.Value;
-
-        lastPerRow = perRow; lastMax = max; lastSort = mode; lastDesc = desc;
-
-        itemParent.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
-        itemParent.constraintCount = perRow;
-
-        var keys = new List<string>(itemCounts.Keys);
-        keys.Sort((a, b) => CompareItems(a, b, mode));
-        if (desc) keys.Reverse();
-
-        for (int i = 0; i < keys.Count; i++)
-        {
-            if (!itemUIObjects.TryGetValue(keys[i], out GameObject obj) || obj == null) continue;
-            obj.transform.SetSiblingIndex(i);
-            obj.SetActive(i < max);
-        }
-    }
-
-    int CompareItems(string a, string b, SortingMode mode)
-    {
-        int result = 0;
-        switch (mode)
-        {
-            case SortingMode.Rarity:
-                result = itemRefs[a].Rarity.CompareTo(itemRefs[b].Rarity); // adjust to your field
-                break;
-            case SortingMode.Name:
-                result = string.Compare(DisplayName(a), DisplayName(b), StringComparison.OrdinalIgnoreCase);
-                break;
-        }
-        if (result == 0) result = pickupOrder[a].CompareTo(pickupOrder[b]); // total order => stable results
-        return result;
-    }
-
-    string DisplayName(string key)
-    {
-        var it = itemRefs[key];
-        return string.IsNullOrEmpty(it.NameDisplayOverride) ? it.ItemName : it.NameDisplayOverride;
-    }
+    // Paste this method into RogueDifficultyManager, alongside AddItem().
 
     public void RemoveItem(BaseItem item, int stacksRemoved = 1)
     {
         if (item == null) return;
 
         string itemKey = item.ItemName;
+
         if (!itemCounts.ContainsKey(itemKey)) return;
 
         itemCounts[itemKey] -= stacksRemoved;
 
         if (itemCounts[itemKey] <= 0)
         {
+            // Remove the UI object entirely
             itemCounts.Remove(itemKey);
-            itemRefs.Remove(itemKey);
 
             if (itemUIObjects.TryGetValue(itemKey, out GameObject uiObj) && uiObj != null)
                 Destroy(uiObj);
+
             itemUIObjects.Remove(itemKey);
         }
         else
         {
-            CreateOrUpdateIcon(itemKey);
+            // Update the stack count label
+            if (itemUIObjects.TryGetValue(itemKey, out GameObject uiObj) && uiObj != null)
+            {
+                TMP_Text countLabel = uiObj.GetComponentInChildren<TMP_Text>();
+                if (countLabel != null)
+                {
+                    int remaining = itemCounts[itemKey];
+                    countLabel.text = remaining > 1 ? $"(x{remaining})" : "";
+                }
+            }
         }
     }
+    public void AddItem(BaseItem item)
+    {
+        if (item == null)
+        {
+            Plugin.Logger.LogError("AddItem called with null item!");
+            return;
+        }
+
+        if (itemParent == null)
+        {
+            Plugin.Logger.LogError("itemParent is not assigned in the Inspector!");
+
+            return;
+        }
+
+        string itemKey = item.ItemName;
+
+        if (itemCounts.ContainsKey(itemKey))
+        {
+            itemCounts[itemKey]++;
+
+            if (itemUIObjects.TryGetValue(itemKey, out GameObject existingUI) && existingUI != null)
+            {
+                TMP_Text countLabel = existingUI.GetComponentInChildren<TMP_Text>();
+                if (countLabel != null)
+                    countLabel.text = $"(x{itemCounts[itemKey]})";
+            }
+        }
+        else
+        {
+            itemCounts[itemKey] = 1;
+
+            GameObject container = new GameObject(itemKey);
+            container.transform.SetParent(itemParent.transform, false);
+
+            Image icon = container.AddComponent<Image>();
+            if (item.ItemIcon != null)
+                icon.sprite = item.ItemIcon;
+            else
+                Plugin.Logger.LogWarning($"Item '{itemKey}' has no icon!");
+
+            if (item.materialOverride != null)
+                icon.material = item.materialOverride;
+
+            ItemHoverHandler hover = container.AddComponent<ItemHoverHandler>();
+            hover.Item = item;
+            GameObject labelObj = new GameObject("CountLabel");
+            labelObj.transform.SetParent(container.transform, false);
+
+            TMP_Text countText = labelObj.AddComponent<TextMeshProUGUI>();
+            countText.text = "";
+            countText.fontSize = 14;
+            countText.alignment = TextAlignmentOptions.BottomRight;
+            countText.color = Color.white;
+
+            RectTransform rt = labelObj.GetComponent<RectTransform>();
+            rt.anchorMin = Vector2.zero;
+            rt.anchorMax = Vector2.one;
+            rt.offsetMin = Vector2.zero;
+            rt.offsetMax = Vector2.zero;
+
+            itemUIObjects[itemKey] = container;
+        }
+    }
+
+    GameObject itemsUI;
+    private TMP_Text statSpeedText;
+    private TMP_Text statDamageText;
+    private TMP_Text statAtkSpeedText;
+    private TMP_Text statCooldownText;
+    private TMP_Text statFloorText;
 
     void Update()
     {
         Gold = Mathf.Clamp(Gold, 0, 99);
         Keys = Mathf.Clamp(Keys, 0, 99);
 
+        if (!this.keepOpen)
+        {
+            if (MonoSingleton<InputManager>.Instance.InputSource.Stats.WasPerformedThisFrame)
+            {
+                if (!this.keepOpen)
+                {
+                    if (this.doubleTap > 0f)
+                    {
+                        this.keepOpen = true;
+                    }
+                    else
+                    {
+                        this.doubleTap = 0.5f;
+                    }
+                }
+                itemsUI.SetActive(true);
+                statDamageText.transform.parent.parent.gameObject.SetActive(true);
+                if (MinimapUI.Instance != null)
+                    MinimapUI.Instance.minimapPanel.gameObject.SetActive(true);
+            }
+            else if (MonoSingleton<InputManager>.Instance.InputSource.Stats.WasCanceledThisFrame)
+            {
+                itemsUI.SetActive(false);
+                statDamageText.transform.parent.parent.gameObject.SetActive(false);
+                if (MinimapUI.Instance != null)
+                    MinimapUI.Instance.minimapPanel.gameObject.SetActive(false);
+            }
+        }
+        else if (MonoSingleton<InputManager>.Instance.InputSource.Stats.WasPerformedThisFrame)
+        {
+            this.keepOpen = false;
+            itemsUI.SetActive(false);
+            statDamageText.transform.parent.parent.gameObject.SetActive(false);
+            if (MinimapUI.Instance != null)
+                MinimapUI.Instance.minimapPanel.gameObject.SetActive(false);
+        }
+        if (this.doubleTap > 0f)
+        {
+            this.doubleTap = Mathf.MoveTowards(this.doubleTap, 0f, Time.deltaTime);
+        }
+
         Difficulty += (Time.deltaTime / 180) * difficultyScaleMult;
         goldText.text = Gold.ToString();
         keyText.text = Keys.ToString();
+        UpdateStatsUI();
     }
 
     public void MoveStage()
@@ -310,7 +343,7 @@ public class RogueDifficultyManager : MonoBehaviour
         }
         return 2;
     }
-     
+
     public BossPick GetBoss()
     {
         List<BossPick> options = new List<BossPick>();
@@ -331,7 +364,7 @@ public class RogueDifficultyManager : MonoBehaviour
                     healthMod: 42),
             }));
 
-            options.Add(new BossPick(new List<BossEntry>()
+                options.Add(new BossPick(new List<BossEntry>()
             {
                 new BossEntry(AssetsManager.GetCustomBoss("FilthBall.prefab"),
                     healthMod: 52, offset: Vector3.up * 5),
@@ -557,7 +590,7 @@ public class RogueDifficultyManager : MonoBehaviour
 
     public int GetCost(EnemyType enemyType)
     {
-        switch(enemyType)
+        switch (enemyType)
         {
             case EnemyType.Filth:
                 return 1;
@@ -623,7 +656,7 @@ public class RogueDifficultyManager : MonoBehaviour
                 return 13;
             case EnemyType.Power:
                 return 100;
-            
+
         }
         return int.MaxValue - 1;
     }
@@ -685,36 +718,20 @@ public class ItemTooltip : MonoBehaviour
     private TMP_Text nameText;
     private TMP_Text descText;
     private RectTransform rectTransform;
-    private RectTransform canvasRect;
-    private Camera uiCamera;
-
-    public static ItemTooltip GetOrCreate(Canvas rootCanvas)
-    {
-        if (rootCanvas == null) return null;
-
-        if (Instance != null && Instance.canvasRect == rootCanvas.transform)
-            return Instance;
-
-        if (Instance != null) Destroy(Instance.gameObject);
-
-        GameObject host = new GameObject("ItemTooltip", typeof(RectTransform));
-        host.transform.SetParent(rootCanvas.transform, false);
-        host.transform.SetAsLastSibling(); // draw on top
-        var tip = host.AddComponent<ItemTooltip>();
-        tip.canvasRect = rootCanvas.GetComponent<RectTransform>();
-        Instance = tip;
-        return tip;
-    }
 
     void Awake()
     {
+        Instance = this;
+
+        // Build the tooltip panel dynamically
         panel = new GameObject("TooltipPanel");
         panel.transform.SetParent(transform, false);
 
+        // Background image
         Image bg = panel.AddComponent<Image>();
         bg.color = new Color(0f, 0f, 0f, 0.85f);
-        bg.raycastTarget = false; // otherwise it steals the hover and flickers
 
+        // Layout
         VerticalLayoutGroup layout = panel.AddComponent<VerticalLayoutGroup>();
         layout.padding = new RectOffset(8, 8, 6, 6);
         layout.spacing = 4f;
@@ -726,38 +743,32 @@ public class ItemTooltip : MonoBehaviour
         fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
         rectTransform = panel.GetComponent<RectTransform>();
-        rectTransform.pivot = new Vector2(0f, 1f);
-        rectTransform.anchorMin = rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+        rectTransform.pivot = new Vector2(0f, 1f); // anchor top-left to cursor
 
+        // Item name label
         GameObject nameObj = new GameObject("TooltipName");
         nameObj.transform.SetParent(panel.transform, false);
         nameText = nameObj.AddComponent<TextMeshProUGUI>();
         nameText.fontSize = 16;
         nameText.fontStyle = TMPro.FontStyles.Bold;
         nameText.color = Color.yellow;
-        nameText.raycastTarget = false;
 
+        // Item description label
         GameObject descObj = new GameObject("TooltipDesc");
         descObj.transform.SetParent(panel.transform, false);
         descText = descObj.AddComponent<TextMeshProUGUI>();
         descText.fontSize = 13;
         descText.color = Color.white;
-        descText.raycastTarget = false;
 
+        // Clamp width so long descriptions wrap nicely
         LayoutElement le = descObj.AddComponent<LayoutElement>();
         le.preferredWidth = 220f;
 
         Hide();
     }
 
-    void OnDestroy()
+    public void Show(string itemName, string description, Vector2 screenPos)
     {
-        if (Instance == this) Instance = null;
-    }
-
-    public void Show(string itemName, string description, Vector2 screenPos, Camera cam)
-    {
-        uiCamera = cam;
         nameText.text = itemName;
         descText.text = description;
         panel.SetActive(true);
@@ -766,7 +777,7 @@ public class ItemTooltip : MonoBehaviour
 
     public void Hide()
     {
-        if (panel != null) panel.SetActive(false);
+        panel.SetActive(false);
     }
 
     void Update()
@@ -777,10 +788,17 @@ public class ItemTooltip : MonoBehaviour
 
     void UpdatePosition(Vector2 screenPos)
     {
-        if (canvasRect == null) return;
+        // Convert screen pos to canvas local pos
+        RectTransformUtility.ScreenPointToLocalPointInRectangle(
+            transform.parent.GetComponent<RectTransform>(), // assumes tooltip is on the HUD canvas
+            screenPos,
+            null,
+            out Vector2 localPoint
+        );
 
-        RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRect, screenPos, uiCamera, out Vector2 localPoint);
+        // Nudge so it doesn't sit right under the cursor
         localPoint += new Vector2(12f, -8f);
+
         rectTransform.anchoredPosition = localPoint;
     }
 }
@@ -791,17 +809,13 @@ public class ItemHoverHandler : MonoBehaviour, IPointerEnterHandler, IPointerExi
 
     public void OnPointerEnter(PointerEventData eventData)
     {
-        if (Item == null) return;
+        if (Item == null || ItemTooltip.Instance == null) return;
 
-        Canvas canvas = GetComponentInParent<Canvas>();
-        if (canvas != null) canvas = canvas.rootCanvas;
-
-        ItemTooltip tip = ItemTooltip.GetOrCreate(canvas);
-        if (tip == null) return;
-
-        string desc = string.IsNullOrEmpty(Item.itemDescription) ? "No description available." : Item.itemDescription;
+        string desc = string.IsNullOrEmpty(Item.itemDescription)
+            ? "No description available."
+            : Item.itemDescription;
         string name = string.IsNullOrEmpty(Item.NameDisplayOverride) ? Item.ItemName : Item.NameDisplayOverride;
-        tip.Show(name, desc, eventData.position, eventData.enterEventCamera);
+        ItemTooltip.Instance.Show(name, desc, eventData.position);
     }
 
     public void OnPointerExit(PointerEventData eventData)

@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Events;
-
+using HarmonyLib;
 public class KeyEater : MonoBehaviour // Yum
 {
     public UnityEvent OnKeyGotten;
@@ -49,6 +49,17 @@ public class KeyEater : MonoBehaviour // Yum
         return plc.transform;
     }
 
+    public void Die()
+    {
+        int amount = UnityEngine.Random.Range(2, 8);
+        for (int i = 0; i < amount; i++)
+        {
+            Instantiate(AssetsManager.BSHead, transform.position, Quaternion.identity).SetActive(true);
+
+        }
+        Destroy(gameObject);
+    }
+
 
     void KeyThings()
     {
@@ -72,8 +83,7 @@ public class KeyEater : MonoBehaviour // Yum
             chanceToExplode += 0.15f;
             if (RogueDifficultyManager.KeyEaterRNG.NextDouble() <= chanceToExplode)
             {
-                Instantiate(AssetsManager.BSHead, transform.position, Quaternion.identity).SetActive(true);
-                Destroy(gameObject);
+                Die();
             }
         }
 
@@ -96,5 +106,18 @@ public class KeyEater : MonoBehaviour // Yum
     public void AllowUsageAgain()
     {
         canUse = true;
+    }
+}
+
+
+[HarmonyPatch(typeof(Explosion), nameof(Explosion.Collide))]
+public class FuckingKillTheFilth
+{
+    public static void Postfix(Collider other)
+    {
+        if(other.gameObject.TryGetComponent<KeyEater>(out var eater))
+        {
+            eater.Die();
+        }
     }
 }

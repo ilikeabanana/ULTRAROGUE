@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Text;
 using TMPro;
 using Ultrarogue.Items;
-using Ultrarogue.Thorn_Modules;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
@@ -56,7 +55,7 @@ namespace Ultrarogue.SceneStuff
                     ApplyCharge(charges[value]);
                 }
 
-                if(CurrentActiveItemImage != null)
+                if (CurrentActiveItemImage != null)
                 {
                     CurrentActiveItemImage.sprite = value.ItemIcon;
                 }
@@ -84,7 +83,7 @@ namespace Ultrarogue.SceneStuff
             else
             {
                 AltChargeMeterMeter.fillAmount = (float)charge / (float)_current.ChargeRequired;
-                if(AltChargeMeterMeter.fillAmount >= 0.99f)
+                if (AltChargeMeterMeter.fillAmount >= 0.99f)
                 {
                     AltChargeMeterMeter.color = Color.cyan;
                 }
@@ -98,7 +97,7 @@ namespace Ultrarogue.SceneStuff
         void Start()
         {
             CurrentActiveItemImage.GetComponentInChildren<TMP_Text>().text =
-                SettingsModule.ActiveKeyCode.Value.ToString();
+                AssetsManager.UseActiveKey.GetBindingDisplayString();
         }
         void Update()
         {
@@ -111,7 +110,7 @@ namespace Ultrarogue.SceneStuff
             }
             CurrentActiveItemImage.color = Color.white;
             if (CurrentActive == null) return;
-            if ((Input.GetKeyDown(SettingsModule.ActiveKeyCode.Value) || (CurrentActive.CanAutoActivate() && SettingsModule.AutoActive.Value)) && GunControl.Instance.activated)
+            if ((AssetsManager.UseActiveKey.WasPerformedThisFrame() || (CurrentActive.CanAutoActivate() && SettingsManager.AutoActive)) && GunControl.Instance.activated)
             {
 
                 charges[CurrentActive] = 0;
